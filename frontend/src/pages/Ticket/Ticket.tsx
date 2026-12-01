@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useReactToPrint } from "react-to-print";
 import { ComponentToPrint } from "../../components/ComponentToPrint/index";
@@ -6,18 +6,14 @@ import { v4 as uuidv4 } from "uuid";
 import { gql, useQuery } from "@apollo/client";
 import { useCreateTicketPaymentMutation } from "../../generated/graphql";
 import { TypeOptions, toast } from "react-toastify";
-import { Printer, Settings2, Ticket as TicketIcon } from "lucide-react";
+import { Settings2, Ticket as TicketIcon } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs-line";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/Chip";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PriceCard } from "@/components/ui/PriceCard";
-import { Section } from "@/components/ui/Section";
-import { FacilityDot, FacilityMarks } from "@/components/ui/FacilityMark";
-import { FACILITIES, FACILITY_ORDER, facilityGroup, type FacilityRef } from "@/lib/facility";
-import { formatMoney, formatTime, todayIso } from "@/lib/money";
+import { FacilityDot } from "@/components/ui/FacilityMark";
+import { FACILITIES, FACILITY_ORDER, facilityGroup } from "@/lib/facility";
 import { can, usePermissions } from "@/lib/access";
 import TicketPriceConfigPage from "../TicketConfig/TicketPriceConfig";
 
@@ -43,43 +39,6 @@ const datetime_format = (date_time: string | Date) => {
   );
 };
 
-/** One line of today's sales at this counter. */
-export interface SaleLine {
-  id: string;
-  /** ISO timestamp of the sale. */
-  at: string;
-  seller: string;
-  /** The ticket code printed on the slip. */
-  code: string;
-  facilities: FacilityRef[];
-  amount: number;
-  printed: boolean;
-}
-
-/** Today's tally for one price, from the server: how many sold, at what price. */
-interface TallyRow {
-  price: number;
-  qty: number;
-}
-
-/** Today's lines at this counter survive a page change but not the day. */
-const linesKey = () => `ticket-lines:${todayIso()}`;
-const readLines = (): SaleLine[] => {
-  try {
-    const raw = sessionStorage.getItem(linesKey());
-    return raw ? (JSON.parse(raw) as SaleLine[]) : [];
-  } catch {
-    return [];
-  }
-};
-const writeLines = (lines: SaleLine[]) => {
-  try {
-    sessionStorage.setItem(linesKey(), JSON.stringify(lines.slice(0, 200)));
-  } catch {
-    /* storage full or unavailable: the list just does not persist */
-  }
-};
-
 // ─── GraphQL ─────────────────────────────────────────────────────────────────
 
 const GET_TICKET_CONFIGS = gql`
@@ -87,19 +46,6 @@ const GET_TICKET_CONFIGS = gql`
     GetTicketPriceConfigs {
       config_id price label age_group
       facilities { facility_id name code }
-    }
-  }
-`;
-
-// The same aggregate the income report reads: how many tickets at each price
-// today, every seller. Keeps this page's tally and the report on one row set.
-// Declared inline (not a .graphql document), so this name is free to change
-// independent of codegen.
-const TODAY_TALLY = gql`
-  query TicketTally($dateFrom: String!, $dateTo: String!, $userId: Float!) {
-    GetTicketPayment(dateFrom: $dateFrom, dateTo: $dateTo, userId: $userId) {
-      price
-      qty
     }
   }
 `;
@@ -112,20 +58,9 @@ function TicketSale() {
   const [price, setPrice] = useState(0);
   const [seller, setSeller] = useState("");
   const [activeId, setActiveId] = useState<number | null>(null);
-  const [lines, setLines] = useState<SaleLine[]>(() => readLines());
 
   const { data: configData, loading: configLoading } = useQuery(GET_TICKET_CONFIGS, {
     fetchPolicy: "no-cache",
-  });
-
-  const today = todayIso();
-  // Every seller's tally needs "dashboard.view"; without it the till shows
-  // this cashier's own sales (the server allows only that).
-  const allSellers = can(usePermissions(), "dashboard.view");
-  const myId = parseInt(localStorage.getItem("user_id") ?? "0");
-  const { data: tallyData, loading: tallyLoading, refetch: refetchTally } = useQuery(TODAY_TALLY, {
-    variables: { dateFrom: today, dateTo: today, userId: allSellers ? 0 : myId },
-    fetchPolicy: "network-only",
   });
 
   const allConfigs: any[] = configData?.GetTicketPriceConfigs ?? [];
@@ -145,20 +80,6 @@ function TicketSale() {
       })).filter((g) => g.cards.length > 0),
     [allConfigs, t]
   );
-
-  const tally: TallyRow[] = useMemo(() => {
-    const rows = (tallyData?.GetTicketPayment ?? []) as { price: number | string; qty: number | string }[];
-    return rows
-      .map((row) => ({ price: Number(row.price), qty: Number(row.qty) }))
-      .sort((a, b) => a.price - b.price);
-  }, [tallyData]);
-
-  const soldToday = tally.reduce((n, r) => n + r.qty, 0);
-  const totalToday = tally.reduce((n, r) => n + r.qty * r.price, 0);
-
-  useEffect(() => {
-    writeLines(lines);
-  }, [lines]);
 
   const componentRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -202,19 +123,6 @@ function TicketSale() {
 
     if (result.data?.CreateTicketPayment.success) {
       notify("Success", true, "success");
-      setLines((prev) => [
-        {
-          id: uid,
-          at: new Date().toISOString(),
-          seller: sellerName,
-          code: uid + "Ticket",
-          facilities: cfg.facilities ?? [],
-          amount: cfg.price,
-          printed: true,
-        },
-        ...prev,
-      ]);
-      refetchTally();
       await new Promise((r) => setTimeout(r, 700));
     } else {
       notify(String(result.errors ?? "Error"), 5000, "error");
@@ -222,15 +130,7 @@ function TicketSale() {
     setActiveId(null);
   };
 
-  // The hidden slip still holds the newest sale's code, price and seller, so
-  // "print again" is the same print with the same paper.
-  const handlePrintAgain = () => {
-    if (!uuid) return;
-    buttonRef.current?.click();
-  };
-
   const isLoading = activeId !== null;
-  const newest = lines[0];
 
   return (
     <div className="space-y-6">
@@ -286,88 +186,6 @@ function TicketSale() {
           ))}
         </div>
       )}
-
-      {/* Today's sales: an ordinary table with a scope line, in the compact
-          ledger density — every counter's tally above, this counter's lines
-          below, so the two are never confused for one another. */}
-      <Section
-        title={t("ticket.todaySales")}
-        aside={
-          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
-            {allSellers && <span className="text-caption text-ink-soft">{t("ticket.allCounters")}</span>}
-            {tallyLoading && tally.length === 0 ? (
-              <Skeleton className="h-4 w-24" />
-            ) : (
-              <span className="inline-flex items-baseline gap-2 whitespace-nowrap">
-                <span className="text-caption text-ink-soft">{allSellers ? t("ticket.soldToday") : t("ticket.soldTodayMine")}</span>
-                <span className="figure font-semibold text-ink">{soldToday}</span>
-                <span className="text-caption text-ink-soft">{t("common.total")}</span>
-                <span className="figure font-semibold text-ink">{formatMoney(totalToday)}</span>
-              </span>
-            )}
-          </div>
-        }
-      >
-        <div className="overflow-hidden rounded-lg border border-rule bg-card">
-          {lines.length === 0 ? (
-            <EmptyState
-              icon={TicketIcon}
-              title={t("ticket.noSalesYet")}
-              description={t("ticket.noSalesYetHint")}
-            />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] text-caption">
-                <thead className="border-b border-rule bg-wash text-left text-ink-soft">
-                  <tr>
-                    <th scope="col" className="px-3 py-1.5 font-medium">{t("ticket.col.time")}</th>
-                    <th scope="col" className="px-3 py-1.5 font-medium">{t("ticket.col.customer")}</th>
-                    <th scope="col" className="hidden px-3 py-1.5 font-medium sm:table-cell">{t("ticket.col.facility")}</th>
-                    <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("common.amount")}</th>
-                    <th scope="col" className="hidden px-3 py-1.5 font-medium md:table-cell">{t("ticket.col.printed")}</th>
-                    <th scope="col" className="w-px px-3 py-1.5" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-rule/60">
-                  {lines.map((line) => (
-                    <tr key={line.id} className="leading-[19px] text-ink transition-colors hover:bg-wash/60">
-                      <td className="figure whitespace-nowrap px-3 py-1">{formatTime(line.at)}</td>
-                      <td className="whitespace-nowrap px-3 py-1">
-                        <span className="font-medium">{t("common.walkIn")}</span>
-                        <span className="figure ml-2 text-ink-soft">{line.code.slice(0, 8)}</span>
-                        <span className="ml-2 text-ink-soft">· {line.seller}</span>
-                      </td>
-                      <td className="hidden whitespace-nowrap px-3 py-1 sm:table-cell">
-                        <FacilityMarks facilities={line.facilities} />
-                      </td>
-                      <td className="figure whitespace-nowrap px-3 py-1 text-right font-medium">
-                        {formatMoney(line.amount)}
-                      </td>
-                      <td className="hidden whitespace-nowrap px-3 py-1 md:table-cell">
-                        {line.printed && <Chip tone="paid">{t("ticket.col.printed")}</Chip>}
-                      </td>
-                      <td className="whitespace-nowrap px-2 py-1 text-right">
-                        {uuid && line === newest && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2 text-caption"
-                            onClick={handlePrintAgain}
-                          >
-                            <Printer aria-hidden="true" />
-                            {t("ticket.printAgain")}
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </Section>
 
       {/* Hidden print template */}
       <div className="hidden">
